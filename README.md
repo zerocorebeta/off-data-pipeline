@@ -54,3 +54,10 @@ barcode lookup. Override the defaults with:
 
 For headless execution, provide `GH_TOKEN`; otherwise the script bootstraps it
 from an existing `gh` login.
+
+For additional nutrients, the builder reads normalized legacy values only when
+the serving or 100-unit basis is explicit. Current aggregate values are converted
+from their units and must share the product's physical basis. Legacy and
+aggregate values with incompatible bases are kept apart. Missing values are
+omitted. New indexes store a sparse nutrient map per 100 g or per 100 ml.
+The search service can still read indexes built before this field was added.

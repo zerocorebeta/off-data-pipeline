@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -68,6 +68,8 @@ pub struct OffProduct {
     pub sugars_100g: Option<f64>,
     pub saturated_fat_100g: Option<f64>,
     pub salt_100g: Option<f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nutrients: BTreeMap<String, f64>,
     /// Unit of the normalized per-100 nutrition values, independent of serving units.
     #[serde(default)]
     pub nutrition_basis_unit: String,
@@ -655,6 +657,7 @@ struct IndexFields {
     sugars_100g: Field,
     saturated_fat_100g: Field,
     salt_100g: Field,
+    nutrients: Field,
     nutrition_basis_unit: Field,
     serving_size: Field,
     serving_quantity: Field,
@@ -686,6 +689,7 @@ fn build_schema() -> (tantivy::schema::Schema, IndexFields) {
     let sugars_100g = b.add_f64_field("sugars_100g", STORED);
     let saturated_fat_100g = b.add_f64_field("saturated_fat_100g", STORED);
     let salt_100g = b.add_f64_field("salt_100g", STORED);
+    let nutrients = b.add_text_field("nutrients", STORED);
     let nutrition_basis_unit = b.add_text_field("nutrition_basis_unit", STORED);
     let serving_size = b.add_text_field("serving_size", STORED);
     let serving_quantity = b.add_f64_field("serving_quantity", STORED);
@@ -717,6 +721,7 @@ fn build_schema() -> (tantivy::schema::Schema, IndexFields) {
             sugars_100g,
             saturated_fat_100g,
             salt_100g,
+            nutrients,
             nutrition_basis_unit,
             serving_size,
             serving_quantity,
@@ -773,6 +778,9 @@ fn add_product(
         if let Some(value) = value {
             document.add_f64(field, value);
         }
+    }
+    if !product.nutrients.is_empty() {
+        document.add_text(f.nutrients, serde_json::to_string(&product.nutrients)?);
     }
     if let Some(value) = product.off_last_modified {
         document.add_i64(f.off_last_modified, value);
@@ -929,6 +937,84 @@ fn aggregated_energy_kcal(raw: &Value) -> Option<f64> {
     let (value, unit) =
         aggregated_nutrient(raw, "energy-kj").or_else(|| aggregated_nutrient(raw, "energy"))?;
     unit.eq_ignore_ascii_case("kj").then_some(value / 4.184)
+}
+
+// OFF's legacy normalized fields express these quantities in grams. The
+// aggregate schema instead provides a unit for each nutrient.
+fn extra_nutrients(raw: &Value, nutriments: &Value) -> BTreeMap<String, f64> {
+    let mut nutrients = BTreeMap::new();
+    let legacy_basis = legacy_nutrition_basis_unit(raw);
+    for (off_key, key, from_grams) in [
+        ("vitamin-b1", "thiamin", 1_000.0),
+        ("vitamin-b2", "riboflavin", 1_000.0),
+        ("vitamin-pp", "niacin", 1_000.0),
+        ("pantothenic-acid", "pantothenic_acid", 1_000.0),
+        ("vitamin-b6", "vitamin_b6", 1_000.0),
+        ("biotin", "biotin", 1_000_000.0),
+        ("vitamin-b12", "vitamin_b12", 1_000_000.0),
+        ("vitamin-c", "vitamin_c", 1_000.0),
+        ("vitamin-d", "vitamin_d", 1_000_000.0),
+        ("vitamin-e", "vitamin_e", 1_000.0),
+        ("vitamin-k", "vitamin_k", 1_000_000.0),
+        ("calcium", "calcium", 1_000.0),
+        ("iron", "iron", 1_000.0),
+        ("magnesium", "magnesium", 1_000.0),
+        ("phosphorus", "phosphorus", 1_000.0),
+        ("potassium", "potassium", 1_000.0),
+        ("sodium", "sodium", 1_000.0),
+        ("chloride", "chloride", 1_000.0),
+        ("zinc", "zinc", 1_000.0),
+        ("copper", "copper", 1_000.0),
+        ("manganese", "manganese", 1_000.0),
+        ("selenium", "selenium", 1_000_000.0),
+        ("iodine", "iodine", 1_000_000.0),
+        ("chromium", "chromium", 1_000_000.0),
+        ("molybdenum", "molybdenum", 1_000_000.0),
+        ("saturated-fat", "saturated_fat", 1.0),
+        ("trans-fat", "trans_fat", 1.0),
+        ("monounsaturated-fat", "monounsaturated_fat", 1.0),
+        ("polyunsaturated-fat", "polyunsaturated_fat", 1.0),
+        ("omega-3-fat", "omega_3", 1.0),
+        ("alpha-linolenic-acid", "ala", 1.0),
+        ("eicosapentaenoic-acid", "epa", 1.0),
+        ("docosahexaenoic-acid", "dha", 1.0),
+        ("omega-6-fat", "omega_6", 1.0),
+        ("linoleic-acid", "linoleic_acid", 1.0),
+        ("cholesterol", "cholesterol", 1_000.0),
+        ("soluble-fiber", "soluble_fiber", 1.0),
+        ("insoluble-fiber", "insoluble_fiber", 1.0),
+        ("sugars", "sugars", 1.0),
+        ("added-sugars", "added_sugars", 1.0),
+        ("starch", "starch", 1.0),
+        ("polyols", "sugar_alcohols", 1.0),
+        ("caffeine", "caffeine", 1_000.0),
+        ("choline", "choline", 1_000.0),
+        ("water", "water", 1.0),
+        ("beta-carotene", "beta_carotene", 1_000_000.0),
+    ] {
+        let legacy = legacy_basis
+            .and_then(|_| non_negative_number(nutriments, &[&format!("{off_key}_100g")]));
+        let grams = legacy.or_else(|| {
+            // With an explicitly ambiguous legacy serving unit, there is no
+            // evidence that the macros and aggregate nutrients share a basis.
+            if raw.get("nutrition_data_per").and_then(Value::as_str) == Some("serving")
+                && legacy_basis.is_none()
+            {
+                return None;
+            }
+            let (amount, unit) = aggregated_nutrient(raw, off_key)?;
+            match unit.trim().to_ascii_lowercase().as_str() {
+                "g" => Some(amount),
+                "mg" => Some(amount / 1_000.0),
+                "µg" | "μg" | "ug" => Some(amount / 1_000_000.0),
+                _ => None,
+            }
+        });
+        if let Some(amount) = grams.and_then(|grams| normalized_number(Some(grams * from_grams))) {
+            nutrients.insert(key.to_owned(), amount);
+        }
+    }
+    nutrients
 }
 
 fn rejection_shape(raw: &Value) -> String {
@@ -1102,6 +1188,7 @@ fn normalize_product_with_reason(raw: &Value) -> Result<OffProduct, SkipReason> 
         sugars_100g,
         saturated_fat_100g,
         salt_100g,
+        nutrients: extra_nutrients(raw, nutriments),
         nutrition_basis_unit: legacy_nutrition_basis_unit(raw)
             .unwrap_or_else(|| {
                 match raw
@@ -2150,13 +2237,25 @@ mod tests {
                     "energy-kcal": {"value": 8, "unit": "kcal"},
                     "proteins": {"value": 0, "unit": "g"},
                     "fat": {"value": 0, "unit": "g"},
-                    "carbohydrates": {"value": 2, "unit": "g"}
+                    "carbohydrates": {"value": 2, "unit": "g"},
+                    "calcium": {"value": 105, "unit": "mg"},
+                    "vitamin-d": {"value": 1.5, "unit": "µg"},
+                    "iron": {"value": 0, "unit": "mg"},
+                    "choline": {"value": 12, "unit": "mg"},
+                    "water": {"value": 90, "unit": "g"},
+                    "vitamin-e": {"value": 5, "unit": "%"}
                 }}}
             });
             let product = normalize_product(&raw).expect("bulk nutrition");
             assert_eq!(product.nutrition_basis_unit, unit);
             assert_eq!(product.energy_kcal_100g, Some(8.0));
             assert_eq!(product.carbohydrates_100g, Some(2.0));
+            assert!((product.nutrients["calcium"] - 105.0).abs() < 0.001);
+            assert_eq!(product.nutrients["vitamin_d"], 1.5);
+            assert_eq!(product.nutrients["iron"], 0.0);
+            assert_eq!(product.nutrients["choline"], 12.0);
+            assert_eq!(product.nutrients["water"], 90.0);
+            assert!(!product.nutrients.contains_key("vitamin_e"));
         }
     }
 
@@ -2166,12 +2265,15 @@ mod tests {
             let raw = serde_json::json!({
                 "code": "12345678", "product_name": "Drink", "nutrition_data_per": "serving",
                 "serving_size": "500ml", "serving_quantity_unit": unit,
-                "nutriments": {"energy-kcal_100g": 8}
+                "nutriments": {"energy-kcal_100g": 8, "calcium_100g": 0.125, "iron": 0.5}
             });
+            let product = normalize_product(&raw).unwrap();
+            assert_eq!(product.nutrition_basis_unit, expected);
             assert_eq!(
-                normalize_product(&raw).unwrap().nutrition_basis_unit,
-                expected
+                product.nutrients.get("calcium").copied(),
+                (!unit.is_empty()).then_some(125.0)
             );
+            assert!(!product.nutrients.contains_key("iron"));
         }
     }
 
@@ -2181,12 +2283,13 @@ mod tests {
             "code": "12345678", "product_name": "Food", "nutrition_data_per": "100g",
             "nutriments": {"energy-kcal_100g": 100},
             "nutrition": {"aggregated_set": {"per": "100ml", "nutrients": {
-                "proteins": {"value": 5, "unit": "g"}
+                "proteins": {"value": 5, "unit": "g"}, "calcium": {"value": 10, "unit": "mg"}
             }}}
         });
         let product = normalize_product(&raw).unwrap();
         assert_eq!(product.nutrition_basis_unit, "g");
         assert_eq!(product.protein_100g, None);
+        assert!(!product.nutrients.contains_key("calcium"));
     }
 
     #[test]

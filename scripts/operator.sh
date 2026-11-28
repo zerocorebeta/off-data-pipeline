@@ -47,7 +47,7 @@ validate_repo() {
 validate_export() {
   local dest="$1" path
   [[ -d "$dest" && ! -e "$dest/.git" ]] || fail "export must be a fresh directory without .git: $dest"
-  if path="$(find "$dest" -type f \( -name '*.jsonl' -o -name '*.tar.zst' \) ! -path '*/tests/fixtures/products.jsonl.gz' -print -quit)"; then
+  if path="$(find "$dest" -type f \( -name '*.jsonl' -o -name '*.tar.zst' \) ! -path '*/tests/fixtures/products.jsonl.gz' ! -path '*/tests/fixtures/icon-products.jsonl' -print -quit)"; then
     [[ -z "$path" ]] || fail "export contains a dump or release artifact: $path"
   fi
   if find "$dest" -type f -print0 | xargs -0 grep -IEn -m1 -E 'BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY|gho_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+' >/dev/null 2>&1; then
@@ -67,7 +67,7 @@ prepare_export() {
   while IFS= read -r -d '' path; do
     rel="${path#"$PIPELINE_DIR/"}"
     case "$rel" in
-      tests/fixtures/products.jsonl.gz) ;;
+      tests/fixtures/products.jsonl.gz|tests/fixtures/icon-products.jsonl) ;;
       .git/*|target/*|.build/*|*.jsonl|*.jsonl.gz|*.tar.zst) continue ;;
     esac
     mkdir -p "$dest/$(dirname "$rel")"
