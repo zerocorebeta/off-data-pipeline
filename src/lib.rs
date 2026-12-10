@@ -945,6 +945,8 @@ fn extra_nutrients(raw: &Value, nutriments: &Value) -> BTreeMap<String, f64> {
     let mut nutrients = BTreeMap::new();
     let legacy_basis = legacy_nutrition_basis_unit(raw);
     for (off_key, key, from_grams) in [
+        ("vitamin-a", "vitamin_a", 1_000_000.0),
+        ("folates", "folate", 1_000_000.0),
         ("vitamin-b1", "thiamin", 1_000.0),
         ("vitamin-b2", "riboflavin", 1_000.0),
         ("vitamin-pp", "niacin", 1_000.0),
@@ -987,12 +989,20 @@ fn extra_nutrients(raw: &Value, nutriments: &Value) -> BTreeMap<String, f64> {
         ("added-sugars", "added_sugars", 1.0),
         ("starch", "starch", 1.0),
         ("polyols", "sugar_alcohols", 1.0),
+        ("l-isoleucine", "isoleucine", 1.0),
+        ("l-leucine", "leucine", 1.0),
+        ("l-valine", "valine", 1.0),
+        ("l-arginine", "arginine", 1.0),
+        ("l-cysteine", "cysteine", 1.0),
+        ("alcohol", "alcohol", 1.0),
         ("caffeine", "caffeine", 1_000.0),
         ("choline", "choline", 1_000.0),
         ("water", "water", 1.0),
         ("beta-carotene", "beta_carotene", 1_000_000.0),
     ] {
+        // Legacy alcohol uses ABV. Require explicit mass in the aggregate.
         let legacy = legacy_basis
+            .filter(|_| off_key != "alcohol")
             .and_then(|_| non_negative_number(nutriments, &[&format!("{off_key}_100g")]));
         let grams = legacy.or_else(|| {
             // With an explicitly ambiguous legacy serving unit, there is no
@@ -1188,7 +1198,16 @@ fn normalize_product_with_reason(raw: &Value) -> Result<OffProduct, SkipReason> 
         sugars_100g,
         saturated_fat_100g,
         salt_100g,
-        nutrients: extra_nutrients(raw, nutriments),
+        nutrients: {
+            let mut values = extra_nutrients(raw, nutriments);
+            if let Some(sodium) = salt_100g
+                .map(|salt| salt * 400.0)
+                .and_then(|value| normalized_number(Some(value)))
+            {
+                values.entry("sodium".to_owned()).or_insert(sodium);
+            }
+            values
+        },
         nutrition_basis_unit: legacy_nutrition_basis_unit(raw)
             .unwrap_or_else(|| {
                 match raw
@@ -2380,6 +2399,48 @@ mod tests {
         assert_eq!(product.carbohydrates_100g, Some(31.5));
         assert_eq!(product.fat_100g, Some(1.0));
         assert_eq!(product.salt_100g, Some(0.27));
+    }
+
+    #[test]
+    fn imports_label_micronutrients_for_mass_and_volume() {
+        for basis in ["100g", "100ml"] {
+            let mut legacy = raw("12345678", "Fortified drink", 20.0);
+            legacy["nutrition_data_per"] = serde_json::json!(basis);
+            legacy["nutriments"]["vitamin-a_100g"] = serde_json::json!(0.0002);
+            legacy["nutriments"]["folates_100g"] = serde_json::json!(0.00004);
+            legacy["nutriments"]["salt_100g"] = serde_json::json!(0.25);
+            legacy["nutriments"]["alcohol_100g"] = serde_json::json!(5);
+            legacy["nutriments"]["l-leucine_100g"] = serde_json::json!(0.25);
+            let product = normalize_product(&legacy).unwrap();
+            assert_eq!(product.nutrients["vitamin_a"], 200.0);
+            assert_eq!(product.nutrients["folate"], 40.0);
+            assert_eq!(product.nutrients["sodium"], 100.0);
+            assert_eq!(product.nutrients["leucine"], 0.25);
+            assert!(!product.nutrients.contains_key("alcohol"));
+
+            let aggregate = serde_json::json!({
+                "code": "12345678",
+                "product_name": "Fortified drink",
+                "nutrition": {"aggregated_set": {"per": basis, "nutrients": {
+                    "energy-kcal": {"unit": "kcal", "value": 20},
+                    "proteins": {"unit": "g", "value": 1},
+                    "carbohydrates": {"unit": "g", "value": 1},
+                    "fat": {"unit": "g", "value": 1},
+                    "vitamin-a": {"unit": "µg", "value": 200},
+                    "folates": {"unit": "mg", "value": 0.04},
+                    "salt": {"unit": "g", "value": 0.25},
+                    "sodium": {"unit": "mg", "value": 90},
+                    "l-leucine": {"unit": "mg", "value": 250},
+                    "alcohol": {"unit": "% vol", "value": 5}
+                }}}
+            });
+            let product = normalize_product(&aggregate).unwrap();
+            assert_eq!(product.nutrients["vitamin_a"], 200.0);
+            assert_eq!(product.nutrients["folate"], 40.0);
+            assert_eq!(product.nutrients["sodium"], 90.0);
+            assert_eq!(product.nutrients["leucine"], 0.25);
+            assert!(!product.nutrients.contains_key("alcohol"));
+        }
     }
 
     #[test]
