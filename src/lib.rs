@@ -1768,6 +1768,9 @@ fn build_release_inner(
     let manifest = Manifest {
         schema_version: INDEX_SCHEMA_VERSION,
         pipeline_version: env!("CARGO_PKG_VERSION").into(),
+        builder_git_commit: std::env::var("GITHUB_SHA").ok().filter(|commit| {
+            commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }),
         dataset_version: options.dataset_version.clone(),
         source: SOURCE.into(),
         record_count: count,

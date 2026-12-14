@@ -72,9 +72,9 @@ echo "Activating ${artifact_path} on ${REMOTE_HOST}..."
 ssh -- "$REMOTE_HOST" "$ACTIVATOR '$artifact_path' '${artifact_path}.sha256'"
 
 status="$(curl --fail --silent --show-error --retry 5 --retry-delay 2 "$STATUS_URL")"
-printf '%s\n' "$status" | jq -e '.off.available == true or .offAvailable == true' >/dev/null || {
+printf '%s\n' "$status" | jq -e --arg dataset "$dataset" '.off.available == true and .off.version == $dataset' >/dev/null || {
   printf '%s\n' "$status" >&2
-  fail 'OFF status did not report available'
+  fail 'OFF status did not report the newly activated dataset'
 }
 curl --fail --silent --show-error --retry 5 --retry-delay 2 \
   "https://search.macrocodex.app/v1/products/barcode/${VERIFY_BARCODE}" | jq -e . >/dev/null

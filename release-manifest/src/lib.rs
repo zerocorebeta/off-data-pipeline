@@ -21,6 +21,8 @@ pub struct ManifestFile {
 pub struct Manifest {
     pub schema_version: u32,
     pub pipeline_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_git_commit: Option<String>,
     pub dataset_version: String,
     pub source: String,
     pub record_count: usize,
