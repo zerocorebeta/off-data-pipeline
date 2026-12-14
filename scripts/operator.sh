@@ -95,9 +95,9 @@ run_fixture() {
   local temp
   temp="$(mktemp -d "${TMPDIR:-/tmp}/off-fixture.XXXXXX")"
   trap 'rm -rf -- "$temp"' RETURN
-  cargo fmt --manifest-path "$PIPELINE_DIR/Cargo.toml" --check
-  cargo clippy --locked --manifest-path "$PIPELINE_DIR/Cargo.toml" --all-targets -- -D warnings
-  cargo test --locked --manifest-path "$PIPELINE_DIR/Cargo.toml"
+  cargo fmt --all --manifest-path "$PIPELINE_DIR/Cargo.toml" --check
+  cargo clippy --locked --workspace --manifest-path "$PIPELINE_DIR/Cargo.toml" --all-targets -- -D warnings
+  cargo test --locked --workspace --manifest-path "$PIPELINE_DIR/Cargo.toml"
   cargo run --locked --manifest-path "$PIPELINE_DIR/Cargo.toml" -- build \
     --input "$PIPELINE_DIR/tests/fixtures/products.jsonl.gz" \
     --output "$temp/release" --dataset-version fixture-local \

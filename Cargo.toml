@@ -13,7 +13,11 @@ path = "src/lib.rs"
 name = "off-data-pipeline"
 path = "src/main.rs"
 
+[workspace]
+members = ["release-manifest"]
+
 [dependencies]
+off-release-manifest = { path = "release-manifest" }
 flate2 = "1.0.35"
 miniz_oxide = "=0.8.3"
 rayon = "1.12.0"
